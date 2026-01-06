@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>منصة الطالب | أكاديمية التعلم</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;700;900&display=swap');
+        body { font-family: 'Cairo', sans-serif; background-color: #020617; color: #f8fafc; margin: 0; }
+        .animate-scan { animation: scan 2s linear infinite; }
+        @keyframes scan { 0% { top: 0; } 100% { top: 100%; } }
+        #reader video { border-radius: 1.5rem !important; object-fit: cover !important; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // ✅ البيانات مدمجة هنا لتعمل مباشرة بدون إعدادات إضافية
+        const supabaseUrl = "https://pdgaseymtuxpbajkzfld.supabase.co";
+        const supabaseAnonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBkZ2FzZXltdHV4cGJhamt6ZmxkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc2NDQ3MDYsImV4cCI6MjA4MzIyMDcwNn0.C9RFmp0TxXg_wvpFA5vgOu_FCU2-X8DFqRxYOWJqAiM";
+        const supabase = window.supabase.createClient(supabaseUrl, supabaseAnonKey);
+
+        const Icon = ({ name, className }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current && window.lucide) {
+                    iconRef.current.innerHTML = `<i data-lucide="${name}" class="${className || ''}"></i>`;
+                    window.lucide.createIcons({ root: iconRef.current });
+                }
+            }, [name, className]);
+            return <span ref={iconRef} className="inline-flex items-center justify-center leading-none"></span>;
+        };
+
+        function App() {
+            const [content, setContent] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [unlockedItems, setUnlockedItems] = useState([]);
+            const [viewingItem, setViewingItem] = useState(null);
+            const [showModal, setShowModal] = useState(false);
+            const [activeTab, setActiveTab] = useState('manual');
+            const [selectedCourse, setSelectedCourse] = useState(null);
+            const [activationCode, setActivationCode] = useState('');
+            const [activating, setActivating] = useState(false);
+            const [message, setMessage] = useState({ type: '', text: '' });
+            
+            const html5QrCodeScanner = useRef(null);
+
+            useEffect(() => {
+                fetchData();
+                const channel = supabase.channel('student-sync').on('postgres_changes', { event: '*', schema: 'public', table: 'content' }, () => fetchData()).subscribe();
+                const saved = localStorage.getItem('academy_unlocked_v4');
+                if (saved) setUnlockedItems(JSON.parse(saved));
+                return () => supabase.removeChannel(channel);
+            }, []);
+
+            const fetchData = async () => {
+                const { data } = await supabase.from('content').select('*').order('created_at', { ascending: false });
+                setContent(data || []);
+                setLoading(false);
+            };
+
+            useEffect(() => {
+                if (showModal && activeTab === 'scanner' && !html5QrCodeScanner.current) {
+                    setTimeout(() => {
+                        html5QrCodeScanner.current = new Html5Qrcode("reader");
+                        html5QrCodeScanner.current.start(
+                            { facingMode: "environment" },
+                            { fps: 10, qrbox: 250 },
+                            (decodedText) => {
+                                handleActivate(decodedText);
+                            },
+                            () => {}
+                        ).catch(() => setMessage({ type: 'error', text: 'الكاميرا غير متاحة' }));
+                    }, 300);
+                }
+                return () => stopScanner();
+            }, [showModal, activeTab]);
+
+            const stopScanner = async () => {
+                if (html5QrCodeScanner.current && html5QrCodeScanner.current.isScanning) {
+                    await html5QrCodeScanner.current.stop();
+                    html5QrCodeScanner.current = null;
+                }
+            };
+
+            const handleActivate = async (codeToUse) => {
+                const code = codeToUse || activationCode;
+                if (!code.trim() || !selectedCourse) return;
+                setActivating(true);
+                const { data, error } = await supabase.from('activation_codes').select('*').eq('code', code.trim().toUpperCase()).eq('course_id', selectedCourse.id).single();
+                
+                if (error) {
+                    setMessage({ type: 'error', text: 'الكود غير صحيح لهذا الكورس' });
+                } else {
+                    const newUnlocked = [...unlockedItems, selectedCourse.id];
+                    setUnlockedItems(newUnlocked);
+                    localStorage.setItem('academy_unlocked_v4', JSON.stringify(newUnlocked));
+                    setMessage({ type: 'success', text: 'تم التفعيل بنجاح!' });
+                    stopScanner();
+                    setTimeout(() => { setShowModal(false); setSelectedCourse(null); setActivationCode(''); setMessage({type:'', text:''}); }, 1500);
+                }
+                setActivating(false);
+            };
+
+            if (loading) return (
+                <div className="min-h-screen flex flex-col items-center justify-center">
+                    <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+                    <p className="font-bold">جاري تحميل المنصة...</p>
+                </div>
+            );
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    <nav className="bg-slate-900/80 backdrop-blur-xl border-b border-white/5 sticky top-0 z-50 p-5">
+                        <div className="max-w-7xl mx-auto flex justify-between items-center">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-blue-600 p-2 rounded-xl flex items-center justify-center">
+                                    <Icon name="book-open" className="text-white w-6 h-6" />
+                                </div>
+                                <h1 className="text-xl font-black text-white">أكاديمية المستقبل</h1>
+                            </div>
+                        </div>
+                    </nav>
+
+                    <main className="max-w-7xl mx-auto p-6 md:p-12 w-full">
+                        <div className="mb-12">
+                            <h2 className="text-3xl font-black mb-3 text-white">مرحباً بك يا بطل 🎓</h2>
+                            <p className="text-slate-500">تصفح محاضراتك وكتبك وفعل المحتوى المغلق بالكود الخاص بك.</p>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                            {content.map(item => {
+                                const isUnlocked = unlockedItems.includes(item.id);
+                                return (
+                                    <div key={item.id} className="bg-slate-900/50 rounded-[2.5rem] border border-white/5 overflow-hidden group hover:border-blue-500/40 transition-all duration-500 shadow-2xl flex flex-col">
+                                        <div className="relative aspect-video bg-black overflow-hidden">
+                                            <img src={item.thumbnail || "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=500"} className={`w-full h-full object-cover transition-all duration-1000 ${!isUnlocked ? 'blur-xl opacity-20 grayscale' : 'group-hover:scale-110'}`} alt="" />
+                                            <div className="absolute top-4 right-4 z-10">
+                                                <span className={`px-3 py-1 rounded-lg text-[10px] font-black border backdrop-blur-md ${item.type === 'video' ? 'bg-red-600/80 text-white' : 'bg-blue-600/80 text-white'}`}>{item.type.toUpperCase()}</span>
+                                            </div>
+                                            {!isUnlocked && <div className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm"><Icon name="lock" className="text-white/40 w-10 h-10" /></div>}
+                                        </div>
+                                        <div className="p-8 flex flex-col flex-grow">
+                                            <h4 className="text-lg font-black mb-6 line-clamp-2 h-12 text-slate-100">{item.title}</h4>
+                                            <div className="mt-auto">
+                                                {isUnlocked ? (
+                                                    <button onClick={() => setViewingItem(item)} className="w-full bg-blue-600 hover:bg-blue-500 text-white py-4 rounded-2xl font-black flex items-center justify-center gap-2 transition-all shadow-lg shadow-blue-500/20 active:scale-95"><Icon name="play" className="w-4 h-4"/> مشاهدة المحتوى</button>
+                                                ) : (
+                                                    <button onClick={() => { setSelectedCourse(item); setShowModal(true); }} className="w-full bg-white/5 hover:bg-white hover:text-slate-950 text-slate-300 py-4 rounded-2xl font-black flex items-center justify-center gap-2 transition-all border border-white/10 active:scale-95"><Icon name="qr-code" className="w-4 h-4"/> تفعيل بالكود</button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </main>
+
+                    {showModal && (
+                        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/95 backdrop-blur-xl shadow-2xl">
+                            <div className="bg-slate-900 w-full max-w-lg rounded-[3rem] border border-white/10 overflow-hidden">
+                                <div className="p-8 border-b border-white/5 flex justify-between items-center">
+                                    <div className="text-right">
+                                        <h3 className="text-xl font-black text-white leading-none">تفعيل المحتوى</h3>
+                                        <p className="text-[10px] text-slate-500 mt-2 font-bold">{selectedCourse?.title}</p>
+                                    </div>
+                                    <button onClick={() => {setShowModal(false); stopScanner();}} className="p-3 bg-white/5 rounded-full hover:bg-red-500 transition-colors">
+                                        <Icon name="x" className="w-5 h-5 text-white"/>
+                                    </button>
+                                </div>
+                                <div className="flex p-2 bg-black/40 gap-2 mx-8 mt-6 rounded-2xl border border-white/5">
+                                    <button onClick={() => setActiveTab('manual')} className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${activeTab === 'manual' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-500'}`}>إدخال يدوي</button>
+                                    <button onClick={() => setActiveTab('scanner')} className={`flex-1 py-2.5 rounded-xl font-bold text-xs ${activeTab === 'scanner' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-500'}`}>سكانر QR</button>
+                                </div>
+                                <div className="p-8">
+                                    {activeTab === 'scanner' ? (
+                                        <div className="space-y-4">
+                                            <div className="relative aspect-square bg-black rounded-[2rem] border-2 border-dashed border-blue-500/30 overflow-hidden">
+                                                <div id="reader" className="w-full h-full scale-125"></div>
+                                                <div className="absolute top-0 left-0 w-full h-1 bg-blue-500/50 shadow-[0_0_20px_blue] animate-scan z-10"></div>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-4">
+                                            <input type="text" className="w-full bg-black border border-white/10 rounded-2xl py-5 text-center font-black tracking-widest text-2xl outline-none focus:ring-4 focus:ring-blue-500/20 text-white placeholder:tracking-normal placeholder:text-slate-800" placeholder="أدخل الكود" value={activationCode} onChange={e => setActivationCode(e.target.value)} />
+                                            <button onClick={() => handleActivate()} className="w-full bg-blue-600 hover:bg-blue-500 py-5 rounded-2xl font-black shadow-xl transition-all text-white text-lg">تفعيل الآن</button>
+                                        </div>
+                                    )}
+                                    {message.text && (
+                                        <div className={`mt-6 p-5 rounded-2xl text-center text-xs font-bold border animate-in zoom-in ${
+                                            message.type === 'success' ? 'bg-green-500/10 text-green-400 border-green-500/20' : 'bg-red-500/10 text-red-400 border-red-500/20'
+                                        }`}>
+                                            {message.text}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {viewingItem && (
+                        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/98 backdrop-blur-3xl animate-in fade-in duration-500">
+                            <div className="bg-slate-900 w-full max-w-6xl rounded-[3rem] border border-white/10 overflow-hidden shadow-2xl flex flex-col h-[85vh]">
+                                <div className="p-6 flex justify-between items-center border-b border-white/5 bg-slate-800/20">
+                                    <h3 className="text-xl font-black text-white">{viewingItem.title}</h3>
+                                    <button onClick={() => setViewingItem(null)} className="p-3 bg-white/5 rounded-full hover:bg-red-500 transition-all text-white"><Icon name="x" className="w-5 h-5"/></button>
+                                </div>
+                                <div className="flex-grow bg-black relative">
+                                    {viewingItem.type === 'video' ? (
+                                        <iframe className="w-full h-full" src={viewingItem.url.includes('youtube.com') ? viewingItem.url.replace('watch?v=', 'embed/') : viewingItem.url} allowFullScreen></iframe>
+                                    ) : (
+                                        <div className="h-full flex flex-col items-center justify-center p-20 text-center">
+                                            <div className="bg-blue-600/10 p-10 rounded-full mb-8"><Icon name="file-text" className="w-24 h-24 text-blue-500/40" /></div>
+                                            <h4 className="text-3xl font-black mb-8 leading-tight text-white">الملف متاح للقراءة</h4>
+                                            <a href={viewingItem.url} target="_blank" className="bg-blue-600 px-16 py-5 rounded-2xl font-black hover:bg-blue-700 shadow-2xl transition-all flex items-center gap-3 text-white text-xl">فتح الرابط الخارجي <Icon name="external-link" className="w-6 h-6"/></a>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
